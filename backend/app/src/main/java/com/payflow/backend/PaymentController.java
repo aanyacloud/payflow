@@ -2,6 +2,7 @@
 package com.payflow.backend;
 
 import com.payflow.backend.dto.CreatePaymentRequest;
+import com.payflow.backend.dto.DailyPaymentAnalyticsResponse;
 import com.payflow.backend.dto.PaymentResponse;
 import com.payflow.backend.dto.UpdatePaymentStatusRequest;
 import com.payflow.backend.dto.PaymentStatusHistoryResponse;
@@ -83,6 +84,16 @@ public class PaymentController {
                 UUID.fromString(jwt.getSubject()),
                 pageable
         ).map(PaymentResponse::from);
+    }
+
+    // Returns daily analytics for the authenticated user.
+    @GetMapping("/analytics")
+    public List<DailyPaymentAnalyticsResponse> getDailyPaymentAnalytics(
+            @AuthenticationPrincipal Jwt jwt
+    ) {
+        return paymentService.getDailyPaymentAnalytics(
+                UUID.fromString(jwt.getSubject())
+        );
     }
 
     @PatchMapping("/{id}/status")

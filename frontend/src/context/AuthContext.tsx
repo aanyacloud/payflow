@@ -47,9 +47,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     saveSession(data)
   }
 
+  // Registration creates an account but does NOT log the user in.
   const register = async (email: string, password: string) => {
-    const data = await authApi.register(email, password)
-    saveSession(data)
+    await authApi.register(email, password)
   }
 
   const logout = () => {

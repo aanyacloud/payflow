@@ -2,6 +2,7 @@
 package com.payflow.backend.repository;
 
 import com.payflow.backend.entity.Payment;
+import com.payflow.backend.repository.projection.DailyPaymentAggregate;
 
 import jakarta.persistence.LockModeType;
 
@@ -15,6 +16,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -84,5 +86,26 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
             @Param("userId") UUID userId,
             @Param("expectedStatus") String expectedStatus,
             @Param("newStatus") String newStatus
+    );
+
+    // Daily payment analytics grouped by UTC date and payment status.
+    @Query(value = """
+            SELECT
+                CAST(p.created_at AT TIME ZONE 'UTC' AS DATE) AS day,
+                p.status AS status,
+                COUNT(*) AS count
+            FROM payments p
+            WHERE p.user_id = :userId
+              AND p.created_at >= :startDate
+              AND p.created_at < :endDate
+            GROUP BY
+                CAST(p.created_at AT TIME ZONE 'UTC' AS DATE),
+                p.status
+            ORDER BY day
+            """, nativeQuery = true)
+    List<DailyPaymentAggregate> getDailyPaymentAnalytics(
+            @Param("userId") UUID userId,
+            @Param("startDate") Instant startDate,
+            @Param("endDate") Instant endDate
     );
 }

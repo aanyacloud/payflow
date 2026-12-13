@@ -10,11 +10,13 @@ export default function AuthPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const [loading, setLoading] = useState(false)
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
     setError('')
+    setSuccess('')
     setLoading(true)
 
     try {
@@ -22,6 +24,10 @@ export default function AuthPage() {
         await login(email, password)
       } else {
         await register(email, password)
+
+        setMode('login')
+        setPassword('')
+        setSuccess('Account created successfully! Please sign in.')
       }
     } catch (err: any) {
       setError(
@@ -75,6 +81,8 @@ export default function AuthPage() {
 
           {error && <div className="auth-error">{error}</div>}
 
+          {success && <div className="auth-success">{success}</div>}
+
           <button className="primary-button auth-submit" disabled={loading}>
             {loading
               ? <Loader2 className="spin" size={17} />
@@ -84,10 +92,14 @@ export default function AuthPage() {
 
         <p className="auth-switch">
           {mode === 'login' ? "Don't have an account?" : 'Already registered?'}
-          <button onClick={() => {
-            setMode(mode === 'login' ? 'register' : 'login')
-            setError('')
-          }}>
+          <button
+            type="button"
+            onClick={() => {
+              setMode(mode === 'login' ? 'register' : 'login')
+              setError('')
+              setSuccess('')
+            }}
+          >
             {mode === 'login' ? 'Create account' : 'Sign in'}
           </button>
         </p>

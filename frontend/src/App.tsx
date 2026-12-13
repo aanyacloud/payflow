@@ -1,6 +1,7 @@
 import './App.css'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Activity,
   ArrowDownLeft,
@@ -36,6 +37,7 @@ import {
 } from 'recharts'
 
 import { paymentApi } from './services/api'
+import type { DailyPaymentAnalytics } from './services/api'
 import { useAuth } from './context/AuthContext'
 
 type Payment = {
@@ -48,15 +50,11 @@ type Payment = {
 }
 
 
-const chartData = [
-  { day: 'Mon', income: 4200, expenses: 1800 },
-  { day: 'Tue', income: 5800, expenses: 2400 },
-  { day: 'Wed', income: 4900, expenses: 2100 },
-  { day: 'Thu', income: 7200, expenses: 3200 },
-  { day: 'Fri', income: 6100, expenses: 2800 },
-  { day: 'Sat', income: 8500, expenses: 3600 },
-  { day: 'Sun', income: 7600, expenses: 3100 },
-]
+const formatAnalyticsDay = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    timeZone: 'UTC',
+  })
 
 const formatCurrency = (amount: number, currency = 'INR') =>
   new Intl.NumberFormat('en-IN', {
@@ -66,7 +64,7 @@ const formatCurrency = (amount: number, currency = 'INR') =>
   }).format(amount)
 
 const formatDate = (date: string) => {
-  if (!date) return '—'
+  if (!date) return '...'
 
   return new Date(date).toLocaleDateString('en-IN', {
     day: '2-digit',
@@ -154,13 +152,21 @@ function TransactionTable({
   onSearch,
   filter,
   onFilter,
+  onViewAll,
+  onViewDetails,
+  onCopyId,
 }: {
   rows: Payment[]
   search: string
   onSearch: (value: string) => void
   filter: string
   onFilter: (value: string) => void
+  onViewAll: () => void
+  onViewDetails: (payment: Payment) => void
+  onCopyId: (paymentId: string) => void
 }) {
+  const [openMenu, setOpenMenu] = useState<{ paymentId: string; bottom: number; right: number } | null>(null)
+
   return (
     <div className="transactions-card">
       <div className="section-header">
@@ -169,7 +175,7 @@ function TransactionTable({
           <p>Monitor and manage your latest payments.</p>
         </div>
 
-        <button className="text-button" type="button">
+        <button className="text-button" type="button" onClick={onViewAll}>
           View all <ArrowUpRight size={15} />
         </button>
       </div>
@@ -242,10 +248,46 @@ function TransactionTable({
                       className="icon-button"
                       type="button"
                       title="Transaction options"
-                      aria-label="Transaction options"
+                      aria-label={`Options for payment ${payment.id}`}
+                      aria-expanded={openMenu?.paymentId === payment.id}
+                      onClick={(event) => {
+                        if (openMenu?.paymentId === payment.id) {
+                          setOpenMenu(null)
+                          return
+                        }
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        setOpenMenu({
+                          paymentId: payment.id,
+                          bottom: Math.max(12, window.innerHeight - rect.top + 8),
+                          right: Math.max(12, window.innerWidth - rect.right),
+                        })
+                      }}
                     >
                       <MoreHorizontal size={18} />
                     </button>
+                    {openMenu?.paymentId === payment.id && createPortal(
+                      <div
+                        className="transaction-action-menu"
+                        role="menu"
+                        style={{ position: 'fixed', bottom: openMenu.bottom, right: openMenu.right }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => { onViewDetails(payment); setOpenMenu(null) }}
+                        >
+                          View details
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => { onCopyId(payment.id); setOpenMenu(null) }}
+                        >
+                          Copy payment ID
+                        </button>
+                      </div>,
+                      document.body,
+                    )}
                   </td>
                 </tr>
               ))
@@ -328,9 +370,9 @@ function CreatePaymentModal({
             value={currency}
             onChange={(event) => setCurrency(event.target.value)}
           >
-            <option value="INR">INR — Indian Rupee</option>
-            <option value="USD">USD — US Dollar</option>
-            <option value="EUR">EUR — Euro</option>
+            <option value="INR">INR â€” Indian Rupee</option>
+            <option value="USD">USD â€” US Dollar</option>
+            <option value="EUR">EUR â€” Euro</option>
           </select>
 
           {error && (
@@ -378,6 +420,9 @@ function App() {
   const { user, logout } = useAuth()
 
   const [payments, setPayments] = useState<Payment[]>([])
+  const [analytics, setAnalytics] = useState<DailyPaymentAnalytics[]>([])
+  const [analyticsLoading, setAnalyticsLoading] = useState(true)
+  const [analyticsError, setAnalyticsError] = useState('')
   const [loading, setLoading] = useState(true)
   const [pageError, setPageError] = useState('')
   const [search, setSearch] = useState('')
@@ -386,6 +431,25 @@ function App() {
   const [creatingPayment, setCreatingPayment] = useState(false)
   const [paymentError, setPaymentError] = useState('')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [activeSection, setActiveSection] = useState('dashboard')
+  const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null)
+
+  const navigateToSection = (section: string) => {
+    const targetId = section === 'payments' ? 'transactions' : section
+    setActiveSection(section)
+    setMobileMenuOpen(false)
+    window.setTimeout(() => {
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 0)
+  }
+
+  const handleCopyPaymentId = async (paymentId: string) => {
+    try {
+      await navigator.clipboard.writeText(paymentId)
+    } catch {
+      window.prompt('Copy payment ID:', paymentId)
+    }
+  }
 
   const loadPayments = useCallback(async () => {
     setLoading(true)
@@ -407,9 +471,33 @@ function App() {
     }
   }, [])
 
+  const loadAnalytics = useCallback(async () => {
+    setAnalyticsLoading(true)
+    setAnalyticsError('')
+
+    try {
+      const data = await paymentApi.getDailyAnalytics()
+      setAnalytics(Array.isArray(data) ? data : [])
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to load payment analytics. Please try again.'
+
+      setAnalyticsError(message)
+      setAnalytics([])
+    } finally {
+      setAnalyticsLoading(false)
+    }
+  }, [])
+
+  const refreshDashboard = useCallback(async () => {
+    await Promise.all([loadPayments(), loadAnalytics()])
+  }, [loadPayments, loadAnalytics])
+
   useEffect(() => {
-    void loadPayments()
-  }, [loadPayments])
+    void refreshDashboard()
+  }, [refreshDashboard])
 
   const handleCreatePayment = async (
     amount: number,
@@ -421,7 +509,7 @@ function App() {
     try {
       await paymentApi.create(amount, currency)
       setShowPaymentModal(false)
-      await loadPayments()
+      await refreshDashboard()
     } catch (error: unknown) {
       const message =
         error instanceof Error
@@ -446,6 +534,17 @@ function App() {
       return matchesSearch && matchesFilter
     })
   }, [payments, search, filter])
+
+  const chartData = useMemo(
+    () =>
+      analytics.map((item) => ({
+        ...item,
+        day: formatAnalyticsDay(item.day),
+      })),
+    [analytics],
+  )
+
+  const hasAnalyticsData = analytics.some((item) => item.total > 0)
 
   const totalVolume = payments
     .filter((payment) => getStatusClass(payment.status) === 'success')
@@ -484,25 +583,25 @@ function App() {
           <span className="sidebar-label">WORKSPACE</span>
 
           <nav className="sidebar-nav">
-            <a href="#dashboard" className="nav-item active">
+            <button type="button" onClick={() => navigateToSection('dashboard')} className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`}>
               <LayoutDashboard size={18} />
               Dashboard
-            </a>
+            </button>
 
-            <a href="#transactions" className="nav-item">
+            <button type="button" onClick={() => navigateToSection('transactions')} className={`nav-item ${activeSection === 'transactions' ? 'active' : ''}`}>
               <ArrowDownLeft size={18} />
               Transactions
-            </a>
+            </button>
 
-            <a href="#analytics" className="nav-item">
+            <button type="button" onClick={() => navigateToSection('analytics')} className={`nav-item ${activeSection === 'analytics' ? 'active' : ''}`}>
               <Activity size={18} />
               Analytics
-            </a>
+            </button>
 
-            <a href="#payments" className="nav-item">
+            <button type="button" onClick={() => navigateToSection('payments')} className={`nav-item ${activeSection === 'payments' ? 'active' : ''}`}>
               <CreditCard size={18} />
               Payments
-            </a>
+            </button>
           </nav>
         </div>
 
@@ -599,8 +698,8 @@ function App() {
               <button
                 className="secondary-button"
                 type="button"
-                onClick={() => void loadPayments()}
-                disabled={loading}
+                onClick={() => void refreshDashboard()}
+                disabled={loading || analyticsLoading}
               >
                 <RefreshCw size={16} className={loading ? 'spin' : ''} />
                 Refresh
@@ -624,7 +723,7 @@ function App() {
             <div className="page-error">
               <AlertCircle size={17} />
               <span>{pageError}</span>
-              <button type="button" onClick={() => void loadPayments()}>
+              <button type="button" onClick={() => void refreshDashboard()}>
                 Retry
               </button>
             </div>
@@ -669,70 +768,122 @@ function App() {
               <div className="section-header">
                 <div>
                   <h3>Payment activity</h3>
-                  <p>Illustrative weekly activity overview.</p>
+                  <p>Actual payment counts over the last seven days.</p>
                 </div>
 
-                <button className="period-select" type="button">
-                  This week <ChevronDown size={15} />
-                </button>
+                <span className="period-select">
+                  Last 7 days <ChevronDown size={15} />
+                </span>
               </div>
 
               <div className="chart-legend">
-                <span><i className="legend-dot income-dot" /> Income</span>
-                <span><i className="legend-dot expense-dot" /> Expenses</span>
+                <span><i className="legend-dot income-dot" /> Successful</span>
+                <span><i className="legend-dot expense-dot" /> Pending</span>
+                <span><i className="legend-dot processing-dot" /> Processing</span>
+                <span><i className="legend-dot failed-dot" /> Failed</span>
               </div>
 
               <div className="chart-container">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={chartData}>
-                    <defs>
-                      <linearGradient id="incomeGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="expenseGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.2} />
-                        <stop offset="95%" stopColor="#38bdf8" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
+                {analyticsLoading ? (
+                  <div className="chart-message">
+                    <RefreshCw size={19} className="spin" />
+                    <span>Loading payment analytics...</span>
+                  </div>
+                ) : analyticsError ? (
+                  <div className="chart-message chart-error">
+                    <AlertCircle size={19} />
+                    <span>{analyticsError}</span>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => void loadAnalytics()}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : !hasAnalyticsData ? (
+                  <div className="chart-message">
+                    <Activity size={22} />
+                    <span>No payment activity in the last seven days.</span>
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartData}>
+                      <defs>
+                        <linearGradient id="successGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="pendingGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.2} />
+                          <stop offset="95%" stopColor="#38bdf8" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="processingGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.2} />
+                          <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="failedGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#ef4444" stopOpacity={0.2} />
+                          <stop offset="95%" stopColor="#ef4444" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
 
-                    <CartesianGrid stroke="#202a3b" strokeDasharray="4 4" vertical={false} />
-                    <XAxis
-                      dataKey="day"
-                      stroke="#78849a"
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <YAxis
-                      stroke="#78849a"
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(value) => `${value / 1000}k`}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        background: '#111a2b',
-                        border: '1px solid #26334a',
-                        borderRadius: '10px',
-                        color: '#e5e7eb',
-                      }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="income"
-                      stroke="#a78bfa"
-                      strokeWidth={2}
-                      fill="url(#incomeGradient)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="expenses"
-                      stroke="#38bdf8"
-                      strokeWidth={2}
-                      fill="url(#expenseGradient)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
+                      <CartesianGrid stroke="#202a3b" strokeDasharray="4 4" vertical={false} />
+                      <XAxis
+                        dataKey="day"
+                        stroke="#78849a"
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        stroke="#78849a"
+                        tickLine={false}
+                        axisLine={false}
+                        allowDecimals={false}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          background: '#111a2b',
+                          border: '1px solid #26334a',
+                          borderRadius: '10px',
+                          color: '#e5e7eb',
+                        }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="success"
+                        name="Successful"
+                        stroke="#a78bfa"
+                        strokeWidth={2}
+                        fill="url(#successGradient)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="pending"
+                        name="Pending"
+                        stroke="#38bdf8"
+                        strokeWidth={2}
+                        fill="url(#pendingGradient)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="processing"
+                        name="Processing"
+                        stroke="#f59e0b"
+                        strokeWidth={2}
+                        fill="url(#processingGradient)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="failed"
+                        name="Failed"
+                        stroke="#ef4444"
+                        strokeWidth={2}
+                        fill="url(#failedGradient)"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
               </div>
             </section>
 
@@ -765,7 +916,7 @@ function App() {
               <button
                 className="quick-action"
                 type="button"
-                onClick={() => void loadPayments()}
+                onClick={() => void refreshDashboard()}
               >
                 <span className="quick-action-icon blue">
                   <RefreshCw size={18} />
@@ -834,6 +985,9 @@ function App() {
                 onSearch={setSearch}
                 filter={filter}
                 onFilter={setFilter}
+                onViewAll={() => navigateToSection('transactions')}
+                onViewDetails={setSelectedPayment}
+                onCopyId={(paymentId) => void handleCopyPaymentId(paymentId)}
               />
             )}
           </section>
@@ -855,6 +1009,32 @@ function App() {
           loading={creatingPayment}
           error={paymentError}
         />
+      )}
+
+      {selectedPayment && (
+        <div className="modal-overlay" onClick={() => setSelectedPayment(null)}>
+          <div className="payment-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2>Payment details</h2>
+                <p>Transaction information from your PayFlow account.</p>
+              </div>
+              <button className="icon-button" type="button" onClick={() => setSelectedPayment(null)} aria-label="Close payment details">
+                <X size={19} />
+              </button>
+            </div>
+            <div style={{ display: 'grid', gap: 14, padding: '12px 0' }}>
+              <div><small>Payment ID</small><div style={{ overflowWrap: 'anywhere' }}>{selectedPayment.id}</div></div>
+              <div><small>Amount</small><div>{formatCurrency(selectedPayment.amount, selectedPayment.currency)}</div></div>
+              <div><small>Status</small><div><StatusBadge status={selectedPayment.status} /></div></div>
+              <div><small>Created</small><div>{formatDate(selectedPayment.createdAt)}</div></div>
+            </div>
+            <div className="modal-actions">
+              <button className="secondary-button" type="button" onClick={() => void handleCopyPaymentId(selectedPayment.id)}>Copy payment ID</button>
+              <button className="primary-button" type="button" onClick={() => setSelectedPayment(null)}>Close</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

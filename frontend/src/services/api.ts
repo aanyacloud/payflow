@@ -8,6 +8,7 @@ export const api = axios.create({
   },
 })
 
+// Attach JWT to every authenticated request.
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('payflow_token')
 
@@ -17,6 +18,32 @@ api.interceptors.request.use((config) => {
 
   return config
 })
+
+// Handle API errors without confusing server outages with authentication failures.
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      localStorage.removeItem('payflow_token')
+      localStorage.removeItem('payflow_user')
+
+      // Notify the application that the session is no longer valid.
+      window.dispatchEvent(new Event('payflow:unauthorized'))
+    }
+
+    if (!error.response) {
+      error.message =
+        'Unable to connect to PayFlow server. Please check your connection and try again.'
+    } else if (error.response.status >= 500) {
+      error.message =
+        'PayFlow server is temporarily unavailable. Please try again later.'
+    } else if (error.response.status === 403) {
+      error.message = 'You do not have permission to perform this action.'
+    }
+
+    return Promise.reject(error)
+  },
+)
 
 export interface AuthResponse {
   userId: string
@@ -33,6 +60,15 @@ export interface Payment {
   status: string
   createdAt: string
   idempotencyKey: string
+}
+
+export interface DailyPaymentAnalytics {
+  day: string
+  pending: number
+  processing: number
+  success: number
+  failed: number
+  total: number
 }
 
 export interface Refund {
@@ -75,6 +111,13 @@ export const paymentApi = {
     const response = await api.get<PaymentPage>('/payments', {
       params: { page, size },
     })
+    return response.data
+  },
+
+  getDailyAnalytics: async () => {
+    const response = await api.get<DailyPaymentAnalytics[]>(
+      '/payments/analytics',
+    )
     return response.data
   },
 

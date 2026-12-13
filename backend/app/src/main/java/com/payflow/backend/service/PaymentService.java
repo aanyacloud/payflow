@@ -1,6 +1,7 @@
 
 package com.payflow.backend.service;
 
+import com.payflow.backend.dto.DailyPaymentAnalyticsResponse;
 import com.payflow.backend.dto.PaymentStatusHistoryResponse;
 import com.payflow.backend.entity.OutboxEvent;
 import com.payflow.backend.entity.Payment;
@@ -15,6 +16,7 @@ import com.payflow.backend.repository.OutboxEventRepository;
 import com.payflow.backend.repository.PaymentRepository;
 import com.payflow.backend.repository.PaymentStatusHistoryRepository;
 import com.payflow.backend.repository.UserRepository;
+import com.payflow.backend.repository.projection.DailyPaymentAggregate;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -25,7 +27,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -238,6 +245,82 @@ public class PaymentService {
             Pageable pageable
     ) {
         return paymentRepository.findAllByUser_Id(userId, pageable);
+    }
+
+    // Daily payment analytics for the authenticated user.
+    @Transactional(readOnly = true)
+    public List<DailyPaymentAnalyticsResponse> getDailyPaymentAnalytics(
+            UUID userId
+    ) {
+        // Last seven UTC calendar days, including today.
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate firstDay = today.minusDays(6);
+
+        Instant startDate = firstDay
+                .atStartOfDay(ZoneOffset.UTC)
+                .toInstant();
+
+        Instant endDate = today
+                .plusDays(1)
+                .atStartOfDay(ZoneOffset.UTC)
+                .toInstant();
+
+        List<DailyPaymentAggregate> aggregates =
+                paymentRepository.getDailyPaymentAnalytics(
+                        userId,
+                        startDate,
+                        endDate
+                );
+
+        // Group database results by date and payment status.
+        Map<LocalDate, Map<String, Long>> dailyCounts =
+                new HashMap<>();
+
+        for (DailyPaymentAggregate aggregate : aggregates) {
+            dailyCounts
+                    .computeIfAbsent(
+                            aggregate.getDay(),
+                            day -> new HashMap<>()
+                    )
+                    .put(
+                            aggregate.getStatus(),
+                            aggregate.getCount()
+                    );
+        }
+
+        // Generate all seven dates, including empty dates.
+        List<DailyPaymentAnalyticsResponse> result =
+                new ArrayList<>();
+
+        for (LocalDate day = firstDay;
+             !day.isAfter(today);
+             day = day.plusDays(1)) {
+
+            Map<String, Long> counts = dailyCounts.getOrDefault(
+                    day,
+                    Map.of()
+            );
+
+            long pending = counts.getOrDefault("PENDING", 0L);
+            long processing = counts.getOrDefault("PROCESSING", 0L);
+            long success = counts.getOrDefault("SUCCESS", 0L);
+            long failed = counts.getOrDefault("FAILED", 0L);
+
+            long total = pending + processing + success + failed;
+
+            result.add(
+                    new DailyPaymentAnalyticsResponse(
+                            day,
+                            pending,
+                            processing,
+                            success,
+                            failed,
+                            total
+                    )
+            );
+        }
+
+        return result;
     }
 
     private Payment findOwnedPayment(UUID userId, UUID paymentId) {
